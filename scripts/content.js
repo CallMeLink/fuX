@@ -10,107 +10,51 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 
-function handleDOMUpdate(mutationsList, observer) {
-    mutationsList.forEach(mutation => {
-        //Check if a DOM update occured
-        if (mutation.type === 'childList') {
-            //Get all like buttons on page
-            let likeButtons = [...document.querySelectorAll('[data-testid="like"]')];
-            const unlikeButtons = [...document.querySelectorAll('[data-testid="unlike"]')];
-            likeButtons = likeButtons.concat(unlikeButtons);
-            //Create button after every like button if likeButtons isn't empty
-            if (likeButtons.length > 0) {
-                likeButtons.forEach(likeButton => createButton(likeButton));
-            }
-        }
-    });
-}
+const likeSelector = '[data-engagement-action="like"], [data-testid="like"], [data-testid="unlike"]';
+const containerClass = 'copy-link-button-container';
+const statusPath = /^\/[a-z0-9_]+\/status\/\d+(?=\/|$)/i;
 
+function getStatusPath(link, allowSuffix = false) {
+    if (link?.origin !== location.origin) return null;
 
-function buttonExistsAfter(targetElement) {
-    // Get the next sibling of the targetElement
-    const targetElementParent = targetElement.parentNode;
-    let nextElement = targetElementParent.nextElementSibling;
-    
-    // Check if the next sibling has the class 'copy-link-button'
-    if (nextElement && nextElement.classList.contains('copy-link-button-container')) {
-        return true;
-    }
-    return false;
-}
-
-
-function getButtonLink(targetElement) {
-    // Assuming targetElement is a <time> element, find its closest parent <article>
-    const parentElement = findParentElement(targetElement);
-    if (parentElement && parentElement.tagName.toLowerCase() === 'article') {
-        // Query for a <time> element that is a child of an <a> element within the parent article
-        const timeElement = parentElement.querySelector('a time');
-        if (timeElement) {
-            // Find the closest parent <a> element (assuming it contains the href attribute)
-            const linkElement = timeElement.closest('a');
-            if (linkElement) {
-                // Retrieve the href attribute from the <a> element
-                const targetUrl = linkElement.getAttribute('href');
-                return targetUrl;
-            } else {
-                console.error('Parent <a> element not found for <time> element.');
-            }
-        } else {
-            console.error('Child <time> element not found within parent <article>.');
-        }
-    } else if (parentElement && parentElement.getAttribute('role') === 'group') {
-        // Query child elements within the role="group" parent for role="link"
-        const linkElement = parentElement.querySelector('[role="link"]');
-        if (linkElement) {
-            // Retrieve the href attribute from the <a> element
-            const targetUrl = linkElement.getAttribute('href');
-            // Remove '/analytics' if it exists in the URL
-            if (targetUrl && targetUrl.includes('/analytics')) {
-                return targetUrl.replace('/analytics', '');
-            }
-            return targetUrl;
-        } else {
-            console.error('<a> element with role="link" not found within parent [role="group"].');
-        }
-    } else {
-        console.error('Parent <article> or [role="group"] element not found for target element.');
-    }
-    return null; // Return null if any required elements are not found
-}
-
-
-function findParentElement(targetElement) {
-    let parent = targetElement.parentElement;
-    
-    // Traverse up the DOM tree to find the closest <article> element
-    while (parent) {
-        if (parent.tagName.toLowerCase() === 'article') {
-            return parent; // Return the <article> element once found
-        } else if (parent.parentElement == null) {
-            break; // Exit if there are no more parent elements
-        }
-        parent = parent.parentElement; // Move to the next parent element
-    }
-
-    // If no <article> is found, look for a parent with role="group"
-    parent = targetElement.parentElement; // Reset to the original parent
-    while (parent) {
-        if (parent.getAttribute('role') === 'group') {
-            return parent;
-        } else if (parent.parentElement == null) {
-            break; // Exit if there are no more parent elements
-        } 
-        parent = parent.parentElement;
-    }
+    const match = link.pathname.match(statusPath);
+    if (match && (allowSuffix || match[0] === link.pathname)) return match[0];
     return null;
 }
 
+function getButtonLink(actionGroup) {
+    // An analytics link in the action bar belongs to this post, even if it quotes another.
+    const analyticsLink = actionGroup.querySelector('a[href*="/status/"][href*="/analytics"]');
+    const analyticsPath = getStatusPath(analyticsLink, true);
+    if (analyticsPath) return analyticsPath;
 
-function createButton(targetElement) {
-    //Check if button exists after targetElement and exit if one does
-    if (buttonExistsAfter(targetElement)) return;
+    const article = actionGroup.closest('article');
+    const post = article || actionGroup;
+    let fallback = null;
+    // The old timestamp uses <time>. The new one exposes a tooltip trigger.
+    for (const link of post.querySelectorAll('a[href*="/status/"]')) {
+        if (link.closest('article') !== article) continue;
+        const path = getStatusPath(link);
+        if (!path) continue;
+        if (link.querySelector('time') || link.hasAttribute('data-base-ui-tooltip-trigger')) return path;
+        fallback ??= path;
+    }
+    return fallback;
+}
 
+function addButtons() {
+    for (const likeButton of document.querySelectorAll(likeSelector)) {
+        const actionGroup = likeButton.closest('[role="group"]');
+        if (!actionGroup || actionGroup.querySelector(`:scope > .${containerClass}`)) continue;
+
+        // Use the direct child of the action bar, regardless of how the control is wrapped.
+        let anchor = likeButton;
+        while (anchor.parentElement !== actionGroup) anchor = anchor.parentElement;
+        createButton(actionGroup, anchor);
+    }
+}
+
+function createButton(actionGroup, anchor) {
     //Create the button element
     const button = document.createElement('button');
     button.type = 'button';
@@ -159,13 +103,12 @@ function createButton(targetElement) {
     button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        //Copy the current webpage URL to the clipboard
-        const postUrl = getButtonLink(targetElement);
+        const postUrl = getButtonLink(actionGroup);
         if (postUrl) {
             //Append the selected language so the embed translates the post
             let finalUrl = 'https://fixupx.com' + postUrl;
             if (selectedLanguage) {
-                finalUrl = finalUrl.split('?')[0] + '/' + selectedLanguage;
+                finalUrl = finalUrl + '/' + selectedLanguage;
             }
             navigator.clipboard.writeText(finalUrl)
                 .then(() => {
@@ -181,7 +124,7 @@ function createButton(targetElement) {
 
     //Create the buttonContainer element
     const buttonContainer = document.createElement('div');
-    buttonContainer.classList.add('copy-link-button-container');
+    buttonContainer.classList.add(containerClass);
     buttonContainer.style.margin = 'auto';
     buttonContainer.appendChild(button);
     buttonContainer.style.display = 'flex';
@@ -189,12 +132,21 @@ function createButton(targetElement) {
     buttonContainer.style.justifyContent = 'flex-start';
     buttonContainer.style.minWidth = '70px';
 
-    //Create buttonContainer after targetElement's parent
-    const targetElementParent = targetElement.parentNode;
-    targetElementParent.insertAdjacentElement('afterend', buttonContainer);
+    anchor.after(buttonContainer);
 }
 
-
-const observer = new MutationObserver(handleDOMUpdate);
-const config = { childList: true, subtree: true };
-observer.observe(document.body, config);
+let scanScheduled = false;
+const observer = new MutationObserver(() => {
+    if (scanScheduled) return;
+    scanScheduled = true;
+    requestAnimationFrame(() => {
+        scanScheduled = false;
+        addButtons();
+    });
+});
+observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributeFilter: ['data-engagement-action', 'data-testid']
+});
+addButtons();
